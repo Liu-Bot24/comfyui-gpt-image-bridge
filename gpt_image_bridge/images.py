@@ -54,6 +54,20 @@ def _tensor_frames(tensor: Any) -> Iterable[Any]:
     raise ValueError(f"IMAGE tensor must have 3 or 4 dimensions, got {ndim}.")
 
 
+def _uint8_pixels(values: np.ndarray) -> np.ndarray:
+    """Keep NumPy's original scaling and rounding, with a bounded row workspace."""
+    output = np.empty(values.shape, dtype=np.uint8)
+    samples_per_row = max(1, int(np.prod(values.shape[1:])))
+    block_rows = max(1, 65536 // samples_per_row)
+    for start in range(0, len(values), block_rows):
+        block = slice(start, start + block_rows)
+        scaled = values[block] * 255.0
+        np.clip(scaled, 0, 255, out=scaled)
+        np.rint(scaled, out=scaled)
+        output[block] = scaled
+    return output
+
+
 def tensor_to_png(
     tensor: Any,
     *,
@@ -68,7 +82,7 @@ def tensor_to_png(
     array = tensor.detach().cpu().numpy()
     if array.ndim != 3 or array.shape[-1] not in (1, 3, 4):
         raise ValueError("IMAGE tensor must use ComfyUI [height,width,channels] layout.")
-    array = np.clip(array * 255.0, 0, 255).round().astype(np.uint8)
+    array = _uint8_pixels(array)
     if array.shape[-1] == 1:
         array = array[:, :, 0]
     pil = Image.fromarray(array)
@@ -136,7 +150,7 @@ def mask_to_png(mask: Any) -> bytes:
         mask = mask[0]
     elif int(mask.ndim) != 2:
         raise ValueError("MASK tensor must have [batch,height,width] or [height,width] layout.")
-    array = np.clip(mask.detach().cpu().numpy() * 255.0, 0, 255).round().astype(np.uint8)
+    array = _uint8_pixels(mask.detach().cpu().numpy())
     pil = Image.fromarray(array, mode="L")
     output = io.BytesIO()
     pil.save(output, format="PNG")
@@ -157,10 +171,9 @@ def validate_image_bytes(
         raise ValueError(f"Image URL returned unexpected MIME type {content_type!r}.")
     try:
         with Image.open(io.BytesIO(payload)) as image:
-            image.verify()
-        with Image.open(io.BytesIO(payload)) as image:
             width, height = image.size
             image_format = image.format or "unknown"
+            image.verify()
     except Exception as error:
         raise ValueError("Returned bytes are not a valid image.") from error
     if width <= 0 or height <= 0 or width * height > MAX_IMAGE_PIXELS:
@@ -186,18 +199,17 @@ def b64_image_to_bytes(value: str) -> tuple[bytes, dict[str, Any]]:
 def image_bytes_to_tensor(payloads: list[bytes]):
     import torch
 
-    frames = []
-    dimensions = set()
-    for payload in payloads:
+    if not payloads:
+        raise ValueError("No output images were decoded.")
+    batch = None
+    for index, payload in enumerate(payloads):
         with Image.open(io.BytesIO(payload)) as image:
             rgb = image.convert("RGB")
-            dimensions.add(rgb.size)
-            array = np.asarray(rgb).astype(np.float32) / 255.0
-        frames.append(torch.from_numpy(array)[None,])
-    if not frames:
-        raise ValueError("No output images were decoded.")
-    if len(dimensions) != 1:
-        raise ValueError(
-            "Provider returned images with different dimensions; ComfyUI cannot form one IMAGE batch."
-        )
-    return torch.cat(frames, dim=0)
+            if batch is None:
+                batch = np.empty((len(payloads), rgb.height, rgb.width, 3), dtype=np.float32)
+            elif (rgb.height, rgb.width) != batch.shape[1:3]:
+                raise ValueError(
+                    "Provider returned images with different dimensions; ComfyUI cannot form one IMAGE batch."
+                )
+            np.divide(np.asarray(rgb), np.float32(255.0), out=batch[index], dtype=np.float32)
+    return torch.from_numpy(batch)
