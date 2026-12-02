@@ -27,7 +27,7 @@ from .oauth import oauth_request_context
 from .transport import HttpClient, HttpResponse
 
 
-CLIENT_HEADER = "comfyui-gpt-image-bridge/0.5.2"
+CLIENT_HEADER = "comfyui-gpt-image-bridge/0.5.3"
 ASYNC_POLL_INTERVAL_SECONDS = 3.0
 ASYNC_TASK_ID_MAX_LENGTH = 512
 _ASYNC_ERROR_MESSAGE_MAX_CHARS = 2048
