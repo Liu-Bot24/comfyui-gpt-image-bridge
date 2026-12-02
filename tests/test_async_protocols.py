@@ -1172,6 +1172,129 @@ def test_terminal_task_failure_hides_task_id_from_every_error_field(api_provider
     assert "{task_id}" in str(captured.value)
 
 
+def _timed_step(step: JsonStep, clock: FakeClock, seen: list[float]):
+    def respond(_kwargs: dict[str, Any]) -> JsonStep:
+        seen.append(clock())
+        return step
+
+    return respond
+
+
+def test_completed_submit_receipt_is_fetched_without_initial_delay(api_provider):
+    clock = FakeClock()
+    seen: list[float] = []
+    client = ScriptedClient(
+        _timed_step(
+            JsonStep({"task_id": "done-task", "status": "succeeded"}, status=202),
+            clock,
+            seen,
+        ),
+        _timed_step(
+            JsonStep(
+                {
+                    "task_id": "done-task",
+                    "status": "succeeded",
+                    "result": {"data": [{"b64_json": png_b64(5, 3)}]},
+                }
+            ),
+            clock,
+            seen,
+        ),
+        clock=clock,
+    )
+
+    result = execute_operation(
+        provider=_async_provider(api_provider),
+        operation="generate",
+        prompt="already finished",
+        timeout=30,
+        client=client,
+    )
+
+    assert [_method(call) for call in client.calls] == ["POST", "GET"]
+    assert seen == [0.0, 0.0]
+    assert result.report["output"]["images"][0]["width"] == 5
+
+
+@pytest.mark.parametrize(
+    ("submit_payload", "submit_headers"),
+    [
+        ({"task_id": "busy-task", "status": "running"}, None),
+        (
+            {"task_id": "busy-task", "status": "succeeded"},
+            {"content-type": "application/json", "retry-after": "2"},
+        ),
+    ],
+)
+def test_pending_or_throttled_submit_keeps_poll_interval(
+    api_provider,
+    submit_payload,
+    submit_headers,
+):
+    clock = FakeClock()
+    seen: list[float] = []
+    client = ScriptedClient(
+        _timed_step(
+            JsonStep(submit_payload, status=202, headers=submit_headers),
+            clock,
+            seen,
+        ),
+        _timed_step(
+            JsonStep(
+                {
+                    "task_id": "busy-task",
+                    "status": "succeeded",
+                    "result": {"data": [{"b64_json": png_b64(5, 3)}]},
+                }
+            ),
+            clock,
+            seen,
+        ),
+        clock=clock,
+    )
+
+    execute_operation(
+        provider=_async_provider(api_provider),
+        operation="generate",
+        prompt="still running",
+        timeout=30,
+        client=client,
+    )
+
+    assert seen == [0.0, protocols.ASYNC_POLL_INTERVAL_SECONDS]
+
+
+@pytest.mark.parametrize("body", [b"[]", b"null", b'"Not Found"'])
+def test_non_object_json_404_still_falls_back_to_sync(api_provider, body):
+    import io
+    import urllib.error
+
+    opener = QueueOpener(
+        urllib.error.HTTPError(
+            "https://example.test/v1/images/generations/async",
+            404,
+            "not found",
+            {"content-type": "application/json"},
+            io.BytesIO(body),
+        ),
+        FakeResponse(json.dumps({"data": [{"b64_json": png_b64(7, 5)}]}).encode()),
+    )
+
+    result = execute_operation(
+        provider=_async_provider(api_provider),
+        operation="generate",
+        prompt="fallback after plain 404",
+        timeout=30,
+        client=HttpClient(opener=opener, sleeper=lambda _: None),
+    )
+
+    assert [request.full_url for request, _timeout in opener.requests] == [
+        "https://example.test/v1/images/generations/async",
+        "https://example.test/v1/images/generations",
+    ]
+    assert result.report["output"]["count"] == 1
+
+
 def test_async_result_metadata_cannot_echo_task_id(api_provider):
     task_id = "private-task-identifier"
     client = ScriptedClient(

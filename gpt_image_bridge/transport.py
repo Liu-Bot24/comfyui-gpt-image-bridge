@@ -221,6 +221,9 @@ def _error_fields(body: bytes) -> dict[str, Any]:
     except (json.JSONDecodeError, UnicodeDecodeError):
         text = body.decode("utf-8", errors="replace").strip()
         return {"message": text[:2000] or "HTTP request failed."}
+    if not isinstance(payload, dict):
+        text = "" if payload is None else str(payload).strip()
+        return {"message": text[:2000] or "HTTP request failed."}
     error = payload.get("error", payload)
     if not isinstance(error, dict):
         return {"message": str(error)[:2000]}

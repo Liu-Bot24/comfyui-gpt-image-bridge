@@ -2260,7 +2260,12 @@ def _execute_images_request(
                 safe_to_resubmit=False,
                 remote_task_may_continue=True,
             )
-        client.sleep(min(ASYNC_POLL_INTERVAL_SECONDS, remaining))
+        fetch_completed_result = (
+            poll_count == 0 and submit_status in success_statuses
+            and "retry-after" not in submit_response.headers
+        )
+        if not fetch_completed_result:
+            client.sleep(min(ASYNC_POLL_INTERVAL_SECONDS, remaining))
         _check_comfy_interrupted()
         remaining = deadline - client.monotonic()
         if remaining <= 0:

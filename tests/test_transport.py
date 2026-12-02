@@ -69,6 +69,27 @@ def test_non_retryable_http_statuses_do_not_retry(status):
     assert captured.value.__cause__ is None
 
 
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        ([], "[]"),
+        (None, "HTTP request failed."),
+        ("Not Found", "Not Found"),
+        (42, "42"),
+    ],
+)
+def test_non_object_json_error_body_becomes_bridge_error(payload, message):
+    opener = QueueOpener(http_error(404, payload))
+    with pytest.raises(BridgeError) as captured:
+        HttpClient(opener=opener, sleeper=lambda _: None).request(
+            url="https://example.test/v1/images/generations",
+            body=b"{}",
+        )
+    assert captured.value.status == 404
+    assert captured.value.message == message
+    assert captured.value.retryable is False
+
+
 def test_network_error_retries_without_leaking_secret():
     secret = "sk" + "-secret-value-never-print"
     opener = QueueOpener(
